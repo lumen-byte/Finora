@@ -36,6 +36,10 @@ def seed():
             ))
         else:
             print("Demo admin already exists.")
+            existing_tx_count = db.query(Transaction).filter(Transaction.user_id == user.id).count()
+            if existing_tx_count > 0 and "--force" not in sys.argv:
+                print(f"Enterprise demo data already seeded ({existing_tx_count} transactions). Skipping.")
+                return
             # Clear existing transactions and accounts for fresh B2B seed
             db.query(Transaction).filter(Transaction.user_id == user.id).delete()
             db.query(Account).filter(Account.user_id == user.id).delete()

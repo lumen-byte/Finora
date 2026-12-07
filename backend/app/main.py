@@ -9,10 +9,11 @@ app = FastAPI(
 )
 
 # Set all CORS enabled origins
+has_explicit_origins = bool(settings.CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[str(origin) for origin in settings.CORS_ORIGINS] if settings.CORS_ORIGINS else ["*"],
-    allow_credentials=True,
+    allow_origins=[str(origin) for origin in settings.CORS_ORIGINS] if has_explicit_origins else ["*"],
+    allow_credentials=has_explicit_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
