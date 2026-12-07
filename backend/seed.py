@@ -1,6 +1,5 @@
 import sys
 import os
-import uuid
 from decimal import Decimal
 from datetime import date, timedelta
 import random
@@ -14,7 +13,6 @@ from backend.app.models.account import Account, AccountType
 from backend.app.models.category import Category, TransactionType
 from backend.app.models.transaction import Transaction
 from backend.app.services.auth_service import AuthService
-from backend.app.services.transaction_service import TransactionService
 
 # Ensure this only runs explicitly
 def seed():
@@ -59,17 +57,20 @@ def seed():
             ("Legal & Compliance", TransactionType.EXPENSE, "⚖️"),
             ("Miscellaneous", TransactionType.EXPENSE, "📦")
         ]
-        
+
+        existing_cats = {cat.name: cat for cat in db.query(Category).all()}
         category_map = {}
+        new_cats = []
         for name, ctype, icon in categories_data:
-            cat = db.query(Category).filter(Category.name == name).first()
+            cat = existing_cats.get(name)
             if not cat:
                 cat = Category(name=name, type=ctype, icon=icon)
-                db.add(cat)
-                db.commit()
-                db.refresh(cat)
+                new_cats.append(cat)
             category_map[name] = cat
-            
+        if new_cats:
+            db.add_all(new_cats)
+            db.flush()
+
         print(f"Ensured {len(categories_data)} B2B categories exist.")
 
         # Create Demo Departments (Accounts)
@@ -81,144 +82,131 @@ def seed():
             ("Sales", AccountType.BANK, "INR"),
             ("Executive", AccountType.BANK, "INR")
         ]
-        
+
         account_map = {}
         for name, atype, curr in accounts_data:
             acc = Account(user_id=user.id, name=name, account_type=atype, currency=curr, current_balance=Decimal("0.00"))
-            db.add(acc)
-            db.commit()
-            db.refresh(acc)
             account_map[name] = acc
-            
-        # Create 12 months of realistic B2B transactions
+        db.add_all(list(account_map.values()))
+        db.flush()
+
+        # Create 12 months of realistic B2B transactions atomically
         print("Creating 12 months of enterprise transactions...")
-        tx_service = TransactionService(db)
-        
-        from backend.app.schemas.transaction import TransactionCreate
-        
+        pending_transactions = []
+
+        def queue_tx(
+            dept_name: str,
+            cat_name: str,
+            tx_type: TransactionType,
+            amount: Decimal,
+            description: str,
+            merchant: str,
+            tx_date: date,
+            notes: str | None = None,
+        ) -> None:
+            acc = account_map[dept_name]
+            cat = category_map[cat_name]
+            multiplier = Decimal("1") if tx_type == TransactionType.INCOME else Decimal("-1")
+            acc.current_balance += amount * multiplier
+            pending_transactions.append(Transaction(
+                user_id=user.id,
+                account_id=acc.id,
+                category_id=cat.id,
+                type=tx_type,
+                amount=amount,
+                description=description,
+                merchant=merchant,
+                transaction_date=tx_date,
+                notes=notes,
+            ))
+
         end_date = date.today()
         start_date = end_date - timedelta(days=365)
-        
         current_date = start_date
-        
+        last_month_date = end_date - timedelta(days=30)
+
         while current_date <= end_date:
             # Monthly Client Revenue (Sales Dept)
             if current_date.day == 1:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Sales"].id,
-                    category_id=category_map["Client Revenue"].id,
-                    type=TransactionType.INCOME,
-                    amount=Decimal(str(random.randint(180000, 250000))),
-                    description="Monthly Enterprise Retainers",
-                    merchant="Enterprise Clients",
-                    transaction_date=current_date
-                ))
-            
+                queue_tx(
+                    "Sales", "Client Revenue", TransactionType.INCOME,
+                    Decimal(str(random.randint(180000, 250000))),
+                    "Monthly Enterprise Retainers", "Enterprise Clients", current_date,
+                )
+
             # Payroll (HR Dept) - 3rd of month
             if current_date.day == 3:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Human Resources"].id,
-                    category_id=category_map["Payroll"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("85000.00"),
-                    description="Monthly Employee Salaries",
-                    merchant="RazorpayX Payroll",
-                    transaction_date=current_date
-                ))
+                queue_tx(
+                    "Human Resources", "Payroll", TransactionType.EXPENSE,
+                    Decimal("85000.00"),
+                    "Monthly Employee Salaries", "RazorpayX Payroll", current_date,
+                )
 
             # Cloud Infrastructure (Engineering) - 10th of month
             if current_date.day == 10:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Engineering"].id,
-                    category_id=category_map["Cloud Infrastructure"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("15000.00"),
-                    description="AWS Hosting & DB RDS",
-                    merchant="Amazon Web Services",
-                    transaction_date=current_date
-                ))
-                
+                queue_tx(
+                    "Engineering", "Cloud Infrastructure", TransactionType.EXPENSE,
+                    Decimal("15000.00"),
+                    "AWS Hosting & DB RDS", "Amazon Web Services", current_date,
+                )
+
             # Marketing Subscriptions & Ads
             if current_date.day == 5:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Marketing"].id,
-                    category_id=category_map["Marketing Ads"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("12000.00"),
-                    description="Google Ads Campaign",
-                    merchant="Google Ireland",
-                    transaction_date=current_date
-                ))
+                queue_tx(
+                    "Marketing", "Marketing Ads", TransactionType.EXPENSE,
+                    Decimal("12000.00"),
+                    "Google Ads Campaign", "Google Ireland", current_date,
+                )
             if current_date.day == 12:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Marketing"].id,
-                    category_id=category_map["Marketing Ads"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("8500.00"),
-                    description="LinkedIn Sponsored Content",
-                    merchant="LinkedIn Corp",
-                    transaction_date=current_date
-                ))
-                
+                queue_tx(
+                    "Marketing", "Marketing Ads", TransactionType.EXPENSE,
+                    Decimal("8500.00"),
+                    "LinkedIn Sponsored Content", "LinkedIn Corp", current_date,
+                )
+
             # Engineering Software Subs
             if current_date.day == 15:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Engineering"].id,
-                    category_id=category_map["Software Subscriptions"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("2500.00"),
-                    description="GitHub Enterprise Licenses",
-                    merchant="GitHub Inc",
-                    transaction_date=current_date
-                ))
-                
+                queue_tx(
+                    "Engineering", "Software Subscriptions", TransactionType.EXPENSE,
+                    Decimal("2500.00"),
+                    "GitHub Enterprise Licenses", "GitHub Inc", current_date,
+                )
+
             # Office & Admin (Randomly throughout week)
             if random.random() < 0.2:
                 merchants = ["WeWork", "Amazon Business", "Zoom Video", "Slack", "Figma"]
                 merchant = random.choice(merchants)
                 amt = Decimal(str(round(random.uniform(500.0, 4500.0), 2)))
                 dept = "Executive" if merchant in ["WeWork"] else "Engineering" if merchant in ["Figma"] else "Human Resources"
-                
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map[dept].id,
-                    category_id=category_map["Software Subscriptions" if merchant in ["Zoom Video", "Slack", "Figma"] else "Office Operations"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=amt,
-                    description=f"{merchant} Invoice",
-                    merchant=merchant,
-                    transaction_date=current_date
-                ))
+                cat = "Software Subscriptions" if merchant in ["Zoom Video", "Slack", "Figma"] else "Office Operations"
+                queue_tx(
+                    dept, cat, TransactionType.EXPENSE,
+                    amt, f"{merchant} Invoice", merchant, current_date,
+                )
 
             # Team Travel & Offsites (Sales / Exec)
             if random.random() < 0.1:
                 amt = Decimal(str(round(random.uniform(5000.0, 15000.0), 2)))
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Sales"].id,
-                    category_id=category_map["Travel & Events"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=amt,
-                    description="Client Meeting Flights & Hotels",
-                    merchant="MakeMyTrip Corporate",
-                    transaction_date=current_date
-                ))
+                queue_tx(
+                    "Sales", "Travel & Events", TransactionType.EXPENSE,
+                    amt, "Client Meeting Flights & Hotels", "MakeMyTrip Corporate", current_date,
+                )
 
             # Anomaly Example: Massive Legal Bill (Exactly 1 month ago)
-            last_month_date = end_date - timedelta(days=30)
             if current_date == last_month_date:
-                tx_service.create_transaction(user.id, TransactionCreate(
-                    account_id=account_map["Executive"].id,
-                    category_id=category_map["Legal & Compliance"].id,
-                    type=TransactionType.EXPENSE,
-                    amount=Decimal("150000.00"),
-                    description="Annual Corporate Audit & Legal Filing",
-                    merchant="Deloitte & Touche",
-                    transaction_date=current_date,
-                    notes="One-time audit fee."
-                ))
-                
+                queue_tx(
+                    "Executive", "Legal & Compliance", TransactionType.EXPENSE,
+                    Decimal("150000.00"),
+                    "Annual Corporate Audit & Legal Filing", "Deloitte & Touche", current_date,
+                    notes="One-time audit fee.",
+                )
+
             current_date += timedelta(days=1)
-            
-        print("Enterprise demo data seeded successfully!")
+
+        db.add_all(pending_transactions)
+        db.commit()
+
+        print(f"Enterprise demo data seeded successfully ({len(pending_transactions)} transactions)!")
         
         for name, acc in account_map.items():
             db.refresh(acc)
@@ -227,6 +215,7 @@ def seed():
     except Exception as e:
         print(f"An error occurred during seeding: {e}")
         db.rollback()
+        raise
     finally:
         db.close()
 

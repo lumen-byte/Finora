@@ -4,6 +4,7 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
+from sqlalchemy.engine import make_url
 
 from alembic import context
 
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from backend.app.core.config import settings
 from backend.app.db.base import Base
-from backend.app.models import User  # Make sure models are imported
+from backend.app.models import User, Account, Category, Transaction, Conversation, Message  # noqa: F401
 
 config = context.config
 
@@ -46,13 +47,22 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+    try:
+        with connectable.connect() as connection:
+            context.configure(
+                connection=connection, target_metadata=target_metadata
+            )
 
-        with context.begin_transaction():
-            context.run_migrations()
+            with context.begin_transaction():
+                context.run_migrations()
+    except Exception as exc:
+        parsed_url = make_url(get_url())
+        print(
+            f"[alembic] Database connection failed for host='{parsed_url.host}' "
+            f"driver='{parsed_url.drivername}': {exc}",
+            file=sys.stderr,
+        )
+        raise
 
 if context.is_offline_mode():
     run_migrations_offline()
